@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Button, Text, View } from 'react-native';
 import { supabase, supabaseConfigured } from '../services/supabase';
+import { authErrorMessage } from '../models/auth';
 import * as Linking from 'expo-linking';
 
 const AuthContext = createContext(null);
@@ -35,13 +36,13 @@ export function AuthProvider({ children }) {
       .getSession()
       .then(({ data, error: failure }) => {
         if (!active || eventReceived) return;
-        if (failure) setError(failure.message);
+        if (failure) setError(authErrorMessage(failure));
         else setSession(data.session);
         setLoading(false);
       })
       .catch((failure) => {
         if (active) {
-          setError(failure.message);
+          setError(authErrorMessage(failure));
           setLoading(false);
         }
       });
@@ -70,7 +71,7 @@ export function AuthProvider({ children }) {
       } catch (failure) {
         if (active) {
           setRecovery(false);
-          setError(failure.message);
+          setError(authErrorMessage(failure));
         }
       }
     };
@@ -124,7 +125,12 @@ export function AuthProvider({ children }) {
           const { error: failure } = await supabase.auth.signOut({
             scope: allDevices ? 'global' : 'local',
           });
-          if (failure) throw failure;
+          if (failure?.name === 'AuthSessionMissingError') {
+            // getUser clears a revoked session from SDK storage and notifies subscribers.
+            const verified = await supabase.auth.getUser();
+            if (verified.data?.user || verified.error?.name !== 'AuthSessionMissingError')
+              throw new Error(authErrorMessage(verified.error || failure));
+          } else if (failure) throw new Error(authErrorMessage(failure));
           setSession(null);
           setRecovery(false);
         },

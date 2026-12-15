@@ -7,6 +7,8 @@ export function validateCredentials(email, password, registering = false, confir
   return { email: normalizedEmail, password };
 }
 export function authErrorMessage(error) {
+  if (error.name === 'AuthSessionMissingError' || error.code === 'session_not_found')
+    return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
   const known = {
     invalid_credentials: 'Email hoặc mật khẩu chưa đúng.',
     email_not_confirmed: 'Bạn cần xác nhận email trước khi đăng nhập. Kiểm tra cả thư mục Spam.',

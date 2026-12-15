@@ -108,7 +108,7 @@ export default function ExpiryAlertScreen({ navigation, route }) {
           title="Gợi ý món từ nguyên liệu còn hạn"
           onPress={() =>
             navigation.navigate('AIChat', {
-              initialDraft: 'Gợi ý một món từ tủ lạnh và hướng dẫn mình nấu từng bước.',
+              initialDraft: 'Ưu tiên thực phẩm sắp hết hạn trong tủ, mình nên nấu món gì hôm nay?',
               initialUseInventory: true,
             })
           }

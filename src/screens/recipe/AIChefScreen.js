@@ -16,6 +16,7 @@ import RecipeCard from '../../components/RecipeCard';
 import { COLORS } from '../../constants/theme';
 import { validateRecipe } from '../../models/recipes';
 import { generateRecipes } from '../../services/recipeService';
+import { useFridgeViewModel } from '../../viewmodels/FridgeProvider';
 import { useRecipes } from '../../viewmodels/RecipeProvider';
 
 const filters = ['Tất cả', 'Yêu thích', 'AI đã chọn'];
@@ -32,6 +33,7 @@ export default function AIChefScreen({ navigation, route }) {
     error: cloudError,
     working,
   } = useRecipes();
+  const { foods, ready: fridgeReady } = useFridgeViewModel();
   const [query, setQuery] = useState('');
   const [result, setResult] = useState(null);
   const [filter, setFilter] = useState(all);
@@ -91,6 +93,11 @@ export default function AIChefScreen({ navigation, route }) {
 
   const changeQuery = (value) => {
     setQuery(value);
+    if (result && value.trim() !== result.term) {
+      setResult(null);
+      setArea(all);
+      setAreasOpen(false);
+    }
     setSearchError(null);
   };
 
@@ -118,16 +125,6 @@ export default function AIChefScreen({ navigation, route }) {
       <PageHeader
         title="Món ăn"
         onBack={route?.name === 'AIChef' ? () => navigation.goBack() : undefined}
-        right={
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Trò chuyện với Bếp AI"
-            onPress={() => navigation.navigate('AIChat')}
-            style={s.aiButton}
-          >
-            <Ionicons name="chatbubble-ellipses-outline" color={COLORS.darkGreen} size={20} />
-          </Pressable>
-        }
       />
       <FlatList
         data={visible}
@@ -142,23 +139,24 @@ export default function AIChefScreen({ navigation, route }) {
           <View style={s.head}>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel="Gợi ý từ tủ lạnh"
               style={s.suggest}
-              onPress={() =>
-                navigation.navigate('AIChat', {
-                  initialDraft: 'Gợi ý một món từ tủ lạnh và hướng dẫn mình nấu từng bước.',
-                  initialUseInventory: true,
-                })
-              }
+              onPress={() => navigation.navigate('FridgeSuggestions')}
             >
               <View style={s.suggestIcon}>
                 <Ionicons name="sparkles-outline" size={23} color="#FFEDBE" />
               </View>
               <View style={s.flex}>
                 <Text style={s.suggestTitle}>Gợi ý từ tủ lạnh</Text>
-                <Text style={s.suggestText}>Nấu với nguyên liệu bạn đang có</Text>
+                <Text style={s.suggestText}>Chọn số người và khẩu vị</Text>
               </View>
               <Ionicons name="arrow-forward" size={19} color="#FFEDBE" />
             </Pressable>
+            <Button
+              secondary
+              title="Trò chuyện với Bếp AI"
+              onPress={() => navigation.navigate('AIChat')}
+            />
             <View style={s.search}>
               <TextInput
                 accessibilityLabel="Tên món ăn bằng tiếng Anh"
@@ -251,9 +249,11 @@ export default function AIChefScreen({ navigation, route }) {
             {!!cloudError && !result && (
               <View style={ui.card}>
                 <Text accessibilityRole="alert" style={ui.error}>
-                  {recipes.length
-                    ? 'Danh mục có thể chưa cập nhật.'
-                    : 'Chưa tải được danh mục món ăn.'}
+                  {ready
+                    ? cloudError
+                    : recipes.length
+                      ? 'Danh mục có thể chưa cập nhật.'
+                      : 'Chưa tải được danh mục món ăn.'}
                 </Text>
                 <Button secondary busy={refreshing} title="Thử tải danh mục" onPress={refresh} />
               </View>
@@ -294,6 +294,7 @@ export default function AIChefScreen({ navigation, route }) {
         renderItem={({ item }) => (
           <RecipeCard
             recipe={item}
+            foods={fridgeReady ? foods : undefined}
             favorite={favorites.includes(item.id)}
             working={working}
             onOpen={() => navigation.navigate('RecipeDetail', { recipe: item })}
@@ -310,7 +311,6 @@ export default function AIChefScreen({ navigation, route }) {
 const s = StyleSheet.create({
   flex: { flex: 1 },
   head: { gap: 9, marginBottom: 10 },
-  aiButton: { ...ui.iconButton, borderRadius: 14, backgroundColor: '#E6EEDF' },
   suggest: {
     backgroundColor: '#193E30',
     borderRadius: 16,

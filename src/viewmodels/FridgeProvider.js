@@ -135,8 +135,10 @@ export function FridgeProvider({ children }) {
         try {
           await reload();
         } catch (err) {
-          if (active.current)
+          if (active.current) {
+            setOffline(true);
             setError(`Đã lưu trên Supabase nhưng chưa tải lại được: ${err.message}`);
+          }
         }
         return result;
       } finally {

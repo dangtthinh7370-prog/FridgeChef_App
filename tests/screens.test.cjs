@@ -260,3 +260,35 @@ test('food preferences screen saves the three groups and returns to profile', as
   assert.equal(wentBack, true);
   await act(async () => tree.unmount());
 });
+
+test('cooking accepts manual amounts for English aliases and blocks excessive and stale writes', async () => {
+  const f = fixture(),
+    Screen = f.load('src/screens/recipe/CookingModeScreen').default;
+  const recipe = {
+    ...LOCAL_RECIPES[0],
+    source: { provider: 'TheMealDB', id: '123', url: 'https://www.themealdb.com/meal/123' },
+    ingredients: [{ name: 'Eggs', quantity: null, measure: '3' }],
+    steps: [LOCAL_RECIPES[0].steps[0]],
+  };
+  let tree;
+  await act(async () => {
+    tree = create(
+      React.createElement(Screen, { navigation: f.navigation, route: { params: { recipe } } }),
+    );
+  });
+  await act(async () => button(tree, 'Hoàn thành · Kiểm tra lượng dùng').props.onPress());
+  const input = () => tree.root.findByProps({ accessibilityLabel: 'Lượng Trứng gà đã dùng' });
+  assert.equal(input().props.editable, false);
+  await act(async () => tree.root.findByProps({ accessibilityRole: 'checkbox' }).props.onPress());
+  const submit = () => button(tree, 'Xác nhận và hoàn thành').props.onPress();
+  await act(async () => input().props.onChangeText('7'));
+  await act(async () => submit());
+  assert.equal(f.mutations.length, 0);
+  assert.match(JSON.stringify(tree.toJSON()), /chỉ còn 6/);
+  await act(async () => input().props.onChangeText('2'));
+  f.vm.foods[0].updatedAt = 'newer';
+  await act(async () => submit());
+  assert.equal(f.mutations.length, 0);
+  assert.match(JSON.stringify(tree.toJSON()), /đã thay đổi/);
+  await act(async () => tree.unmount());
+});

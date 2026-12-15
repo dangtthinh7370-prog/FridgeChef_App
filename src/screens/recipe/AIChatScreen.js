@@ -6,6 +6,7 @@ import {
   TextInput,
   Pressable,
   KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Switch,
   Alert,
@@ -20,9 +21,14 @@ import { Button, PageHeader, ui } from '../../components/AppUI';
 import { supabase } from '../../services/supabase';
 import { generateRecipes } from '../../services/recipeService';
 import { useAuth } from '../../viewmodels/AuthProvider';
+import { selectedGuide } from '../../models/recipeDisplay';
 import AIMessage from '../../components/AIMessage';
 import CookingGuide, { CookingProposal, readCookingReply } from '../../components/CookingGuide';
 
+const chatError = (error) =>
+  /network request failed|failed to fetch|fetcherror/i.test(error?.message)
+    ? 'Không thể kết nối Bếp AI. Kiểm tra mạng và thử lại.'
+    : error.message;
 function extractDisplayMessage(raw) {
   if (typeof raw !== 'string') return '';
   const marker = '\n\n[Lưu ý tủ lạnh]:';
@@ -49,6 +55,13 @@ export default function AIChatScreen({ navigation, route }) {
     alive = useRef(true);
   const alignedMessage = useRef(null);
   const recipe = route?.params?.recipe;
+  useEffect(() => {
+    if (!route?.params || lock.current) return;
+    setDraft(route.params.initialDraft || '');
+    setUseInventory(route.params.initialUseInventory === true);
+    setPending(null);
+    setError('');
+  }, [route?.params]);
   const loadHistory = async () => {
     setLoading(true);
     setError('');
@@ -62,7 +75,7 @@ export default function AIChatScreen({ navigation, route }) {
       if (result.error) throw result.error;
       if (alive.current) setMessages(result.data.reverse());
     } catch (e) {
-      if (alive.current) setError(e.message);
+      if (alive.current) setError(chatError(e));
     } finally {
       if (alive.current) setLoading(false);
     }
@@ -76,30 +89,20 @@ export default function AIChatScreen({ navigation, route }) {
   }, [user.id]);
   const send = async (retry, searchWeb = false) => {
     if (lock.current || loading) return;
-    const request =
-      retry ||
-      (() => {
-        const userText = draft.trim();
-        if (!userText) return null;
-        const wantsInventory =
-          useInventory || /gợi ý|ăn gì|nấu gì|món gì|tủ lạnh|nguyên liệu/i.test(userText);
-        let enriched = userText;
-        if (wantsInventory) {
-          enriched = `${userText}\n\n[Lưu ý tủ lạnh]: Hãy ưu tiên gợi ý các món nấu từ những nguyên liệu có sẵn trong tủ lạnh của tôi. Tuyệt đối KHÔNG gợi ý món đòi hỏi các nguyên liệu chính không có trong tủ lạnh (ví dụ không tự thêm tôm, mực, giá đỗ, thịt bò... nếu trong tủ không có). Nếu thiếu nguyên liệu phụ gì, hãy ghi rõ 'Cần mua thêm: ...'.`;
-        }
-        return {
-          id: Crypto.randomUUID(),
-          displayMessage: userText,
-          message: enriched,
-          useInventory: wantsInventory,
-          recipeId: recipe?.id,
-        };
-      })();
-    if (!request?.message) return;
+    const request = retry || {
+      id: Crypto.randomUUID(),
+      message: draft.trim(),
+      useInventory,
+      recipeId: recipe?.id,
+      searchWeb,
+    };
+    if (!request.message) return;
+    Keyboard?.dismiss();
     lock.current = true;
     setBusy(true);
     setError('');
     setPending(request);
+    setDraft('');
     try {
       const answer = await generateRecipes({
         action: 'chat',
@@ -112,25 +115,31 @@ export default function AIChatScreen({ navigation, route }) {
       });
       if (!alive.current) return;
       setMessages((rows) => [
-        ...rows.filter((r) => r.id !== request.id),
-        { id: request.id, message: request.displayMessage || request.message, reply: answer },
+        ...rows.filter((r) => r.id !== request.id).slice(-49),
+        { id: request.id, message: request.message, reply: answer },
       ]);
-      setDraft('');
       setPending(null);
     } catch (e) {
-      if (alive.current) setError(e.message);
+      if (alive.current) setError(chatError(e));
     } finally {
       lock.current = false;
       if (alive.current) setBusy(false);
     }
   };
-  const loadGuide = (proposal) =>
-    generateRecipes({
+  const loadGuide = (proposal) => {
+    if (recipe?.reason && recipe.source && recipe.id === proposal.recipeId)
+      return selectedGuide(recipe);
+    return generateRecipes({
       action: 'cook-guide',
       recipeId: proposal.recipeId,
       webQuery: proposal.webQuery,
     });
+  };
   const openRecipe = async (id) => {
+    if (recipe && recipe.id === id) {
+      navigation.navigate('RecipeDetail', { recipe, servings: route.params.servings });
+      return;
+    }
     const result = await supabase
       .from('recipe_catalog')
       .select('recipe')
@@ -163,7 +172,7 @@ export default function AIChatScreen({ navigation, route }) {
               setPending(null);
               setError('');
             } catch (e) {
-              setError(e.message);
+              setError(chatError(e));
             } finally {
               lock.current = false;
               setBusy(false);
@@ -176,7 +185,7 @@ export default function AIChatScreen({ navigation, route }) {
     <SafeAreaView style={[ui.screen, { backgroundColor: '#F6F5F0' }]}>
       <PageHeader
         title="Bếp AI"
-        subtitle="Cùng nghĩ món, cùng học nấu"
+        subtitle={recipe ? 'Đang hỏi về ' + recipe.title : 'Cùng nghĩ món, cùng học nấu'}
         onBack={() => navigation.goBack()}
         right={
           <Pressable
@@ -224,17 +233,21 @@ export default function AIChatScreen({ navigation, route }) {
               <Button
                 secondary
                 title="Xem lại từng bước"
-                onPress={() => navigation.navigate('RecipeDetail', { recipe })}
+                onPress={() =>
+                  navigation.navigate('RecipeDetail', { recipe, servings: route.params.servings })
+                }
               />
             </View>
           )}
           {loading && <ActivityIndicator color="#286343" />}
           {!loading &&
             !messages.length &&
+            !pending &&
             starters.map((text) => (
               <Pressable
                 accessibilityRole="button"
                 key={text}
+                disabled={busy}
                 onPress={() => setDraft(text)}
                 style={s.starter}
               >
@@ -260,7 +273,7 @@ export default function AIChatScreen({ navigation, route }) {
               >
                 <View style={s.userBubble}>
                   <Text selectable style={{ color: 'white', fontSize: 16, lineHeight: 24 }}>
-                    {m.message}
+                    {extractDisplayMessage(m.message)}
                   </Text>
                 </View>
                 <View style={s.aiBubble}>
@@ -268,7 +281,11 @@ export default function AIChatScreen({ navigation, route }) {
                   <AIMessage text={answer.message} />
                   {!!answer.proposal && (
                     <CookingProposal
-                      proposal={answer.proposal}
+                      proposal={
+                        recipe?.id && answer.proposal.recipeId === recipe.id
+                          ? { ...answer.proposal, title: recipe.title }
+                          : answer.proposal
+                      }
                       onGuide={loadGuide}
                       onOpenRecipe={openRecipe}
                       onWeb={openWeb}
@@ -302,12 +319,16 @@ export default function AIChatScreen({ navigation, route }) {
             <View style={ui.row}>
               <ActivityIndicator color="#286343" />
               <Text accessibilityLiveRegion="polite" style={ui.muted}>
-                Bếp AI đang suy nghĩ…
+                {pending?.searchWeb
+                  ? 'Đang tìm công thức có nguồn…'
+                  : pending
+                    ? 'Bếp AI đang suy nghĩ…'
+                    : 'Đang xóa hội thoại…'}
               </Text>
             </View>
           )}
           {!!error && (
-            <View style={ui.card}>
+            <View style={ui.card} onLayout={() => scroll.current?.scrollToEnd({ animated: true })}>
               <Text accessibilityRole="alert" style={ui.error}>
                 {error}
               </Text>
@@ -325,15 +346,20 @@ export default function AIChatScreen({ navigation, route }) {
             <View style={{ flex: 1 }}>
               <Text style={s.contextTitle}>Dùng nguyên liệu trong tủ lạnh</Text>
               <Text style={ui.muted}>
-                {useInventory
-                  ? 'Ưu tiên gợi ý món theo thực phẩm còn hạn trong tủ'
-                  : 'Tự động kích hoạt khi bạn hỏi gợi ý món ăn'}
+                {useInventory ? 'Ưu tiên món dùng nguyên liệu còn hạn trong tủ' : 'Không gửi dữ liệu tồn kho mới'}
               </Text>
             </View>
             <Switch
               accessibilityLabel="Cho AI dùng dữ liệu tủ lạnh"
               value={useInventory}
-              onValueChange={setUseInventory}
+              onValueChange={(enabled) => {
+                setUseInventory(enabled);
+                if (pending) {
+                  setDraft(pending.message);
+                  setPending(null);
+                  setError('');
+                }
+              }}
               disabled={busy}
               trackColor={{ true: '#286343' }}
             />
@@ -376,7 +402,7 @@ export default function AIChatScreen({ navigation, route }) {
             <Button
               secondary
               title="AI tìm công thức trên Google"
-              disabled={busy || !!pending}
+              disabled={busy || loading || !!pending}
               onPress={() => send(undefined, true)}
             />
           )}

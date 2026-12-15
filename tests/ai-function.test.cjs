@@ -96,6 +96,11 @@ function fixture(options = {}) {
   };
   const mockFetch = async (url, request) => {
     fetches++;
+    if (options.timeoutFirst && fetches === 1) {
+      options.oldSignal = request.signal;
+      throw new Error('Timeout');
+    }
+    if (options.timeoutFirst) assert.notEqual(options.oldSignal, request.signal);
     if (options.transientError && fetches === 2)
       assert.match(String(url), /gemini-3\.5-flash-lite/);
     if (options.transientError && fetches === 1)
@@ -113,6 +118,15 @@ function fixture(options = {}) {
     assert.equal(request.headers['x-goog-api-key'], 'gemini-server-secret');
     const body = JSON.parse(request.body);
     const prompt = JSON.parse(body.contents[0].parts[0].text);
+    if (Array.isArray(prompt)) {
+      assert.deepEqual(prompt, [recipe.steps[0].desc]);
+      const steps = [options.repairFails ? 'Nấu trong 3 phút.' : 'Nấu gà chín hoàn toàn.'];
+      return Response.json({
+        candidates: [
+          { finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ steps }) }] } },
+        ],
+      });
+    }
     assert.equal(prompt.displayName, 'Thái');
     assert.deepEqual(prompt.foodPreferences, {
       likes: 'Thích vị cay',
@@ -128,8 +142,12 @@ function fixture(options = {}) {
       reason: 'Có thịt gà, cần chuẩn bị thêm gạo.',
       titleVi: 'Gà cùng cơm',
       ingredientsVi: options.badTranslation ? ['Một nguyên liệu khác'] : ['Thịt gà', 'Gạo'],
-      stepsVi: ['Nấu gà chín hoàn toàn.', 'Ăn cùng cơm.'],
+      stepsVi: [options.drift ? 'Nấu trong 2 giờ.' : 'Nấu gà chín hoàn toàn.', 'Ăn cùng cơm.'],
     };
+    if (options.brokenJson)
+      return Response.json({
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"selections":' }] } }],
+      });
     return new Response(
       JSON.stringify(
         options.providerError
@@ -163,11 +181,13 @@ function fixture(options = {}) {
   };
   new Function('require', 'exports', 'Deno', 'fetch', code)(
     (request) =>
-      request.includes('mealdb.js')
-        ? load('supabase/functions/_shared/mealdb.js')
-        : request.includes('chat.js')
-          ? load('supabase/functions/_shared/chat.js')
-          : { createClient: (_url, key) => (key === 'service' ? admin : client) },
+      request.includes('ingredients.js')
+        ? load('supabase/functions/_shared/ingredients.js')
+        : request.includes('mealdb.js')
+          ? load('supabase/functions/_shared/mealdb.js')
+          : request.includes('chat.js')
+            ? load('supabase/functions/_shared/chat.js')
+            : { createClient: (_url, key) => (key === 'service' ? admin : client) },
     {},
     deno,
     mockFetch,
@@ -215,7 +235,11 @@ test('Gemini selects real source IDs, preserves measurements and saves to Supaba
 test('Gemini cannot introduce an unknown source ID or change ingredient count', async () => {
   for (const options of [{ invented: true }, { badTranslation: true }]) {
     const f = fixture(options);
-    assert.equal((await f.request()).status, 503);
+    const response = await f.request();
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.mode, 'catalog');
+    assert.deepEqual(data.recipes, [recipe]);
     assert.equal(f.writes.length, 0);
   }
 });
@@ -270,4 +294,97 @@ test('catalog search serves matching cached recipes when the external source is 
   assert.equal(result.mode, 'catalog');
   assert.equal(result.recipes[0].source.id, recipe.source.id);
   assert.equal(f.writes.length, 0);
+});
+
+test('recommendations use a fresh signal on network failure and save only the successful retry', async () => {
+  const f = fixture({ timeoutFirst: true });
+  const data = await (await f.request()).json();
+  assert.equal(data.recipes[0].title, 'Gà cùng cơm');
+  assert.equal(f.stats().fetches, 2);
+  assert.equal(f.writes.length, 1);
+});
+test('malformed recommendation JSON returns the sourced match without storing an AI selection', async () => {
+  const f = fixture({ brokenJson: true });
+  const data = await (await f.request()).json();
+  assert.equal(data.mode, 'catalog');
+  assert.deepEqual(data.recipes, [recipe]);
+  assert.equal(f.writes.length, 0);
+});
+test('repair only the step with invented numbers, preserving the original if repair fails', async () => {
+  for (const repairFails of [false, true]) {
+    const f = fixture({ drift: true, repairFails });
+    const data = await (await f.request()).json();
+    assert.equal(f.stats().fetches, 2);
+    assert.equal(data.mode, undefined);
+    const steps = data.recipes[0].steps;
+    assert.equal(steps[0].desc, repairFails ? recipe.steps[0].desc : 'Nấu gà chín hoàn toàn.');
+    assert.equal(steps[1].desc, 'Ăn cùng cơm.');
+    assert.deepEqual(f.writes[0].value[0].recipe.steps, steps);
+    assert.equal(recipe.steps[0].desc, 'Cook chicken completely.');
+  }
+});
+
+test('translation preserves cooking numbers and removes duplicate step labels', () => {
+  const { localizeSelection } = load('supabase/functions/_shared/mealdb.js');
+  const original = normalizeMeal({ ...meal, strInstructions: 'STEP 1\nCook for 12 minutes.' });
+  assert.equal(original.steps.length, 1);
+  const selection = {
+    id: original.id,
+    reason: 'Có gà',
+    titleVi: 'Cơm gà',
+    ingredientsVi: ['Gà', 'Gạo'],
+    stepsVi: ['Bước 1: Nấu trong 12 phút.'],
+  };
+  assert.equal(localizeSelection(original, selection).steps[0].desc, 'Nấu trong 12 phút.');
+  assert.throws(() =>
+    localizeSelection(original, { ...selection, stepsVi: ['Nấu trong 2 phút.'] }),
+  );
+});
+
+test('live chicken fried rice regression preserves cuts, separates measures and avoids shopping for adjectives', () => {
+  const { localizeSelection } = load('supabase/functions/_shared/mealdb.js');
+  const { validateRecipe, planRecipe, planShopping } = load('src/models/recipes.js');
+  const original = normalizeMeal({
+    ...meal,
+    strIngredient1: 'Chicken Thighs',
+    strMeasure1: '1 lb',
+    strIngredient2: 'Egg',
+    strMeasure2: '3 Large',
+    strIngredient3: 'Garlic',
+    strMeasure3: '2 cloves minced',
+  });
+  assert.equal(original.ingredients[1].quantity, null);
+  const cached = {
+    ...original,
+    ingredients: original.ingredients.map((i) =>
+      i.name === 'Egg' ? { ...i, unit: 'large', quantity: 3 } : i,
+    ),
+  };
+  assert.equal(validateRecipe(cached).ingredients[1].quantity, null);
+  const result = localizeSelection(cached, {
+    id: recipe.id,
+    reason: 'Dùng trứng và tỏi',
+    titleVi: 'Cơm chiên gà',
+    ingredientsVi: ['1 lb Ức gà', '3 quả Trứng lớn', '2 tép Tỏi băm'],
+    stepsVi: ['Nấu gà chín.', 'Dùng với cơm.'],
+  });
+  assert.deepEqual(
+    result.ingredients.map((i) => i.name),
+    ['Đùi gà', 'Trứng gà', 'Tỏi'],
+  );
+  const plan = planRecipe(
+    validateRecipe(result),
+    ['Ức gà', 'Tỏi', 'Trứng gà'].map((name, id) => ({
+      name,
+      id,
+      expiresAt: '2099-01-01',
+      quantity: 5,
+      unit: 'quả',
+    })),
+  );
+  assert.equal(plan.presentCount, 2);
+  assert.deepEqual(planShopping(plan.ingredients, []), [
+    { name: 'Đùi gà', unit: 'lb', quantity: 1 },
+  ]);
+  assert.equal(plan.entries.length, 0);
 });

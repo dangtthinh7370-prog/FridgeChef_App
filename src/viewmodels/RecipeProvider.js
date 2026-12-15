@@ -32,25 +32,35 @@ export function RecipeProvider({ children }) {
         supabase.from('recipe_favorites').select('recipe_id').eq('user_id', user.id),
       ]);
       for (const result of results) if (result.error) throw result.error;
-      const map = new Map(results[0].data.map((row) => [row.id, validateRecipe(row.recipe)]));
+      const map = new Map();
+      let skipped = false;
+      const addRecipe = (id, raw, metadata = {}) => {
+        try {
+          const recipe = validateRecipe(raw);
+          if (recipe.id !== id) {
+            skipped = true;
+            return;
+          }
+          map.set(id, { ...recipe, ...metadata });
+        } catch {
+          skipped = true;
+        }
+      };
+      for (const row of results[0].data) addRecipe(row.id, row.recipe);
       for (const row of results[1].data)
-        map.set(row.recipe_id, {
-          ...validateRecipe(row.recipe),
-          reason: row.reason,
-          suggestedAt: row.suggested_at,
-        });
+        addRecipe(row.recipe_id, row.recipe, { reason: row.reason, suggestedAt: row.suggested_at });
       const ids = results[2].data.map((row) => row.recipe_id);
       const absent = ids.filter((id) => !map.has(id));
       if (absent.length) {
         const extra = await supabase.from('recipe_catalog').select('id,recipe').in('id', absent);
         if (extra.error) throw extra.error;
-        for (const row of extra.data) map.set(row.id, validateRecipe(row.recipe));
+        for (const row of extra.data) addRecipe(row.id, row.recipe);
       }
       if (active.current && request === version.current) {
         setRecipes([...map.values()]);
         setFavorites(ids);
         setReady(true);
-        setError('');
+        setError(skipped ? 'Một số công thức thiếu dữ liệu nên chưa hiển thị.' : '');
       }
     } catch (err) {
       if (active.current && request === version.current) {
@@ -66,10 +76,17 @@ export function RecipeProvider({ children }) {
     const app = AppState.addEventListener('change', (s) => {
       if (s === 'active') reload().catch(() => {});
     });
+    let timer;
+    const refreshCatalog = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => reload().catch(() => {}), 400);
+    };
     const channel = supabase
       .channel(`recipes-${user.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'recipe_favorites' }, () =>
-        reload().catch(() => {}),
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'recipe_favorites' },
+        refreshCatalog,
       )
       .on(
         'postgres_changes',
@@ -79,13 +96,16 @@ export function RecipeProvider({ children }) {
           table: 'recipe_suggestions',
           filter: `user_id=eq.${user.id}`,
         },
-        () => reload().catch(() => {}),
+        refreshCatalog,
       )
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'recipe_catalog' }, () =>
-        reload().catch(() => {}),
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'recipe_catalog' },
+        refreshCatalog,
       )
       .subscribe();
     return () => {
+      clearTimeout(timer);
       active.current = false;
       version.current++;
       app.remove();
