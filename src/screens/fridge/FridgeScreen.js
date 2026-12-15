@@ -41,7 +41,8 @@ export default function FridgeScreen({ navigation }) {
   }, [foods, area, status, search]);
 
   const refresh = () => reload().catch(() => {});
-  const add = () => navigation.navigate('AddFood');
+  const add = () =>
+    navigation.navigate('AddFood', area !== 'all' ? { initialStorageAreaId: area } : {});
   const chip = (item, value, select) => (
     <Pressable
       key={item.id}

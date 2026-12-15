@@ -3,7 +3,14 @@ import { View, Text } from 'react-native';
 
 // Render the small Markdown subset used by Gemini without HTML or embedded links.
 export default function AIMessage({ text }) {
-  const lines = String(text || '')
+  // Guard against non-string values (e.g. a plain object returned unexpectedly)
+  const safeText =
+    typeof text === 'string'
+      ? text
+      : typeof text === 'object' && text !== null
+        ? JSON.stringify(text, null, 2)
+        : String(text ?? '');
+  const lines = safeText
     .replace(/\r\n?/g, '\n')
     .trim()
     .split('\n')

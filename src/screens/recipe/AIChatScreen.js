@@ -29,10 +29,17 @@ const chatError = (error) =>
   /network request failed|failed to fetch|fetcherror/i.test(error?.message)
     ? 'Không thể kết nối Bếp AI. Kiểm tra mạng và thử lại.'
     : error.message;
+function extractDisplayMessage(raw) {
+  if (typeof raw !== 'string') return '';
+  const marker = '\n\n[Lưu ý tủ lạnh]:';
+  const idx = raw.indexOf(marker);
+  return idx !== -1 ? raw.substring(0, idx).trim() : raw;
+}
+
 const starters = [
-  'Tối nay ăn gì đơn giản?',
+  'Tối nay ăn gì từ tủ lạnh?',
+  'Gợi ý món đơn giản với nguyên liệu có sẵn',
   'Giải thích cách làm pasta cho người mới',
-  'Gợi ý món Nhật không cay',
 ];
 export default function AIChatScreen({ navigation, route }) {
   const { user } = useAuth();
@@ -266,7 +273,7 @@ export default function AIChatScreen({ navigation, route }) {
               >
                 <View style={s.userBubble}>
                   <Text selectable style={{ color: 'white', fontSize: 16, lineHeight: 24 }}>
-                    {m.message}
+                    {extractDisplayMessage(m.message)}
                   </Text>
                 </View>
                 <View style={s.aiBubble}>
@@ -304,7 +311,7 @@ export default function AIChatScreen({ navigation, route }) {
               onLayout={() => scroll.current?.scrollToEnd({ animated: true })}
             >
               <Text style={{ color: 'white', fontSize: 16, lineHeight: 24 }}>
-                {pending.message}
+                {extractDisplayMessage(pending.message)}
               </Text>
             </View>
           )}
@@ -339,7 +346,7 @@ export default function AIChatScreen({ navigation, route }) {
             <View style={{ flex: 1 }}>
               <Text style={s.contextTitle}>Dùng nguyên liệu trong tủ lạnh</Text>
               <Text style={ui.muted}>
-                {useInventory ? 'Chỉ gửi nguyên liệu còn hạn' : 'Không gửi dữ liệu tồn kho mới'}
+                {useInventory ? 'Ưu tiên món dùng nguyên liệu còn hạn trong tủ' : 'Không gửi dữ liệu tồn kho mới'}
               </Text>
             </View>
             <Switch
@@ -383,7 +390,7 @@ export default function AIChatScreen({ navigation, route }) {
               accessibilityRole="button"
               style={ui.iconButton}
               onPress={() => {
-                setDraft(pending.message);
+                setDraft(extractDisplayMessage(pending.message));
                 setPending(null);
                 setError('');
               }}
