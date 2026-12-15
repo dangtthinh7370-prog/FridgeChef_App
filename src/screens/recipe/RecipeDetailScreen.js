@@ -6,6 +6,7 @@ import * as Crypto from 'expo-crypto';
 import { Button, DataState, PageHeader, ui } from '../../components/AppUI';
 import { COLORS } from '../../constants/theme';
 import { useFridgeViewModel } from '../../viewmodels/FridgeProvider';
+import { displayAmount, ingredientAmount } from '../../models/recipeDisplay';
 import { planShopping, planRecipe, validateRecipe } from '../../models/recipes';
 
 export default function RecipeDetailScreen({ navigation, route }) {
@@ -34,6 +35,7 @@ export default function RecipeDetailScreen({ navigation, route }) {
   const [error, setError] = useState('');
   const [failedImage, setFailedImage] = useState(null);
   const [added, setAdded] = useState(false);
+  const saving = useRef(false);
   const operation = useRef(Crypto.randomUUID());
   const missing = useMemo(
     () => (plan ? planShopping(plan.ingredients, shopping) : []),
@@ -46,6 +48,8 @@ export default function RecipeDetailScreen({ navigation, route }) {
       </SafeAreaView>
     );
   const addMissing = async () => {
+    if (saving.current || added || !missing.length) return;
+    saving.current = true;
     setError('');
     try {
       await mutate('addRecipeShopping', { entries: missing, operationId: operation.current });
@@ -56,6 +60,8 @@ export default function RecipeDetailScreen({ navigation, route }) {
       ]);
     } catch (err) {
       setError(err.message);
+    } finally {
+      saving.current = false;
     }
   };
   return (
@@ -67,7 +73,7 @@ export default function RecipeDetailScreen({ navigation, route }) {
             accessibilityRole="button"
             accessibilityLabel="Hỏi Bếp AI về món này"
             style={ui.iconButton}
-            onPress={() => navigation.navigate('AIChat', { recipe })}
+            onPress={() => navigation.navigate('AIChat', { recipe, servings })}
           >
             <Ionicons name="chatbubble-ellipses-outline" size={23} color={COLORS.darkGreen} />
           </Pressable>
@@ -75,7 +81,9 @@ export default function RecipeDetailScreen({ navigation, route }) {
         subtitle={
           recipe.servings
             ? `${recipe.minutes} phút · ${servings} người`
-            : 'Định lượng theo nguồn · Chưa ghi thời gian/khẩu phần'
+            : route.params?.servings
+              ? 'Dự kiến ' + servings + ' người · Giữ định lượng gốc'
+              : 'Định lượng theo nguồn · Chưa ghi khẩu phần'
         }
         onBack={() => navigation.goBack()}
       />
@@ -128,7 +136,7 @@ export default function RecipeDetailScreen({ navigation, route }) {
             <View style={[ui.row, { justifyContent: 'space-between' }]}>
               <Text style={[ui.body, { flex: 1 }]}>{i.name}</Text>
               <Text style={[ui.body, { flexShrink: 1, textAlign: 'right' }]}>
-                {i.measure || (i.quantity == null ? 'Chưa ghi lượng' : i.quantity + ' ' + i.unit)}
+                {ingredientAmount(i)}
               </Text>
             </View>
             <Text style={[ui.muted, { color: i.available ? '#2E7D32' : '#A65C15' }]}>
@@ -136,11 +144,11 @@ export default function RecipeDetailScreen({ navigation, route }) {
                 ? 'Chờ dữ liệu tủ lạnh để đối chiếu.'
                 : i.quantity == null
                   ? i.hasStock
-                    ? 'Có trong tủ · nguồn chưa ghi lượng cần dùng.'
+                    ? 'Có trong tủ · cần kiểm tra lượng dùng.'
                     : 'Chưa đối chiếu được lượng cần dùng.'
                   : i.available
                     ? 'Đã đủ trong tủ lạnh'
-                    : `Còn thiếu ${i.missing} ${i.unit}`}
+                    : 'Còn thiếu ' + displayAmount(i.missing, i.unit)}
             </Text>
             {i.quantity == null && (
               <Button
@@ -158,8 +166,8 @@ export default function RecipeDetailScreen({ navigation, route }) {
           </View>
         ))}
         <Text style={ui.muted}>
-          Chỉ đối chiếu tên và đơn vị tương thích; không tự quy đổi quả, bó, hộp sang khối lượng.
-          Gia vị cơ bản theo hướng dẫn cần chuẩn bị riêng.
+          Chỉ đối chiếu tên và đơn vị tương thích. Bạn cần kiểm tra riêng số quả, bó hoặc hộp khi tủ
+          ghi theo khối lượng. Gia vị cơ bản theo hướng dẫn cần chuẩn bị riêng.
         </Text>
         <Button
           secondary
@@ -168,7 +176,11 @@ export default function RecipeDetailScreen({ navigation, route }) {
               ? 'Đã thêm nguyên liệu thiếu'
               : missing.length
                 ? `Thêm ${missing.length} nguyên liệu thiếu vào đi chợ`
-                : 'Chưa có lượng thiếu xác định'
+                : plan.ingredients.some((i) => i.missing > 0)
+                  ? 'Đã có phần cần mua trong danh sách'
+                  : plan.readyCount === plan.ingredients.length
+                    ? 'Đã đủ nguyên liệu trong tủ'
+                    : 'Chưa có lượng thiếu xác định'
           }
           disabled={added || !missing.length || offline || !ready}
           busy={busy}

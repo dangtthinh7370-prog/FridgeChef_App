@@ -57,15 +57,19 @@ export function CookingProposal({ proposal, onGuide, onOpenRecipe, onWeb }) {
         <Text style={[ui.heading, { flex: 1 }]}>{proposal.title}</Text>
       </View>
       {!!proposal.origin && <Text style={ui.muted}>Xuất xứ theo nguồn · {proposal.origin}</Text>}
+      {!!proposal.webQuery && !!proposal.sources?.length && (
+        <Text style={ui.muted}>Nguồn tham khảo</Text>
+      )}
       {proposal.sources?.map(({ url, title }) => (
         <Button key={url} secondary title={title} onPress={() => open(url)} />
       ))}
+      {!!proposal.suggestions?.length && <Text style={ui.muted}>Gợi ý tìm kiếm của Google</Text>}
       {proposal.suggestions?.map(({ url, title }) => (
         <Button key={url} secondary title={title} onPress={() => open(url)} />
       ))}
       <Button
         title={busy ? 'Đang tạo hướng dẫn…' : 'Hướng dẫn nấu món này'}
-        busy={busy}
+        disabled={busy}
         onPress={load}
       />
       {!!error && (

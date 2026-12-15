@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   Alert,
   Pressable,
   ScrollView,
@@ -12,6 +13,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Button, DataState, Empty, PageHeader, ui } from '../../components/AppUI';
+import { stockMatcher } from '../../../supabase/functions/_shared/ingredients.js';
 import RecipeCard from '../../components/RecipeCard';
 import AIMessage from '../../components/AIMessage';
 import { COLORS } from '../../constants/theme';
@@ -27,9 +29,11 @@ const progress = [
 
 export default function FridgeSuggestionsScreen({ navigation, route }) {
   const { foods, ready, offline, error: fridgeError, reload } = useFridgeViewModel();
-  const { reload: reloadRecipes, favorites, toggleFavorite, working } = useRecipes();
+  const { reload: reloadRecipes, recipes, favorites, toggleFavorite, working } = useRecipes();
   const [servings, setServings] = useState(2);
-  const [preference, setPreference] = useState(() => route.params?.preference?.slice(0, 200) || '');
+  const [preference, setPreference] = useState(
+    () => route?.params?.preference?.slice(0, 200) || '',
+  );
   const [run, setRun] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -44,10 +48,31 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
     );
     return () => clearInterval(timer);
   }, [busy]);
-  const usable = foods.filter((food) => food.status !== 'expired').length;
 
+  const available = foods.filter((food) => food.status !== 'expired');
+  const usable = available.length;
+  const stockKey = JSON.stringify(
+    available.map((f) => [f.id, f.updatedAt, f.quantity, f.expiresAt]),
+  );
+  const match = stockMatcher(available);
+  const localChoices = recipes
+    .map((recipe) => ({ recipe, count: match(recipe) }))
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 3)
+    .map(({ recipe }) => ({ ...recipe, reason: undefined }));
+  const showLocal = () =>
+    setRun({
+      mode: 'catalog',
+      servings,
+      stockKey,
+      recipes: localChoices,
+      message:
+        'Các món này có nguyên liệu trùng tên trong dữ liệu đã tải. Chưa đối chiếu khẩu vị và khẩu phần. Mở từng món để kiểm tra số lượng.',
+    });
   const suggest = async () => {
     if (running.current || !ready || offline || !usable) return;
+    Keyboard?.dismiss();
     running.current = true;
     setBusy(true);
     setProgressIndex(0);
@@ -59,10 +84,11 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
         preference: preference.trim(),
         includeMessage: true,
       });
-      setRun({ ...result, servings });
+      setRun({ ...result, servings, stockKey });
       reloadRecipes().catch(() => {});
     } catch (failure) {
       setError(failure.message);
+      if (localChoices.length) showLocal();
     } finally {
       running.current = false;
       setBusy(false);
@@ -89,7 +115,7 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
             <Ionicons name="sparkles-outline" size={24} color="#FFEDBE" />
           </View>
           <View style={s.flex}>
-            <Text style={s.summaryTitle}>
+            <Text accessibilityLiveRegion="polite" style={s.summaryTitle}>
               {ready ? `${usable} thực phẩm còn hạn` : 'Nguyên liệu của bạn'}
             </Text>
             <Text style={s.summaryBody}>
@@ -129,6 +155,15 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
         )}
         {ready && usable > 0 && (
           <View style={ui.card}>
+            <Text style={ui.heading}>Nguyên liệu còn hạn</Text>
+            <Text style={ui.body}>
+              {available
+                .slice(0, 5)
+                .map((f) => f.name)
+                .filter(Boolean)
+                .join(' · ')}
+              {usable > 5 ? ' và ' + (usable - 5) + ' món khác' : ''}
+            </Text>
             <Text style={ui.heading}>Bạn nấu cho mấy người?</Text>
             <View style={s.stepper}>
               <Pressable
@@ -169,20 +204,29 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
               placeholder="Ví dụ: không cay, ít dầu…"
               placeholderTextColor={COLORS.muted}
               maxLength={200}
-              style={ui.input}
+              multiline
+              returnKeyType="done"
+              blurOnSubmit
+              onSubmitEditing={suggest}
+              scrollEnabled
+              style={[ui.input, { textAlignVertical: 'top', maxHeight: 116 }]}
               onChangeText={(value) => change(() => setPreference(value))}
             />
-            {!!error && (
+            {!!error && !run && (
               <Text accessibilityRole="alert" style={ui.error}>
                 {error}
               </Text>
             )}
-            <Button
-              title={error ? 'Thử gợi ý lại' : 'Gợi ý món'}
-              busy={busy}
-              disabled={offline}
-              onPress={suggest}
-            />
+            {offline && localChoices.length > 0 ? (
+              <Button title="Xem món từ danh mục đã tải" onPress={showLocal} />
+            ) : (
+              <Button
+                title={error ? 'Thử gợi ý lại' : 'Gợi ý món'}
+                busy={busy}
+                disabled={offline}
+                onPress={suggest}
+              />
+            )}
           </View>
         )}
         {busy && (
@@ -195,7 +239,10 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
             <Text style={[ui.body, s.flex]}>{progress[progressIndex]}</Text>
           </View>
         )}
-        {!!run && (
+        {run && run.stockKey !== stockKey && (
+          <Text style={ui.muted}>Tủ lạnh đã thay đổi. Hãy gợi ý lại để dùng dữ liệu mới.</Text>
+        )}
+        {!!run && run.stockKey === stockKey && (
           <>
             <View
               style={ui.card}
@@ -206,26 +253,51 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
             >
               <View style={ui.row}>
                 <Ionicons name="sparkles-outline" size={19} color={COLORS.primary} />
-                <Text style={ui.heading}>Bếp AI</Text>
+                <Text style={ui.heading}>{run.mode === 'catalog' ? 'Từ danh mục' : 'Bếp AI'}</Text>
               </View>
+              {!!error && (
+                <Text accessibilityRole="alert" style={ui.error}>
+                  {error}
+                </Text>
+              )}
               <AIMessage
                 text={
-                  run.message ||
-                  (run.recipes.length
-                    ? 'Mình đã tìm được vài món để bạn cân nhắc.'
-                    : 'Mình chưa tìm được món phù hợp. Bạn có thể đổi yêu cầu hoặc trao đổi thêm với mình.')
+                  run.mode !== 'catalog' && run.recipes.length
+                    ? 'Mình gợi ý ' +
+                      run.recipes.map((r) => r.title).join(', ') +
+                      ' cho bữa ăn ' +
+                      run.servings +
+                      ' người. Mở món để xem lượng còn thiếu.' +
+                      (run.recipes.some((r) => !r.servings)
+                        ? ' Món chưa ghi khẩu phần sẽ giữ định lượng gốc.'
+                        : '')
+                    : run.message ||
+                      'Mình chưa tìm được món phù hợp. Bạn có thể đổi yêu cầu hoặc trao đổi thêm với mình.'
                 }
               />
               <Button
                 secondary
+                disabled={offline}
                 title="Trao đổi thêm với Bếp AI"
                 onPress={() =>
                   navigation.navigate('AIChat', {
-                    initialDraft: preference.trim()
-                      ? 'Mình muốn món ' +
-                        preference.trim() +
-                        '. Bạn có thể giúp mình chọn nguyên liệu hoặc điều chỉnh yêu cầu không?'
-                      : '',
+                    initialUseInventory: true,
+                    servings: run.servings,
+                    recipe: run.recipes.length === 1 ? run.recipes[0] : undefined,
+                    initialDraft: [
+                      'Mình nấu cho ' + run.servings + ' người.',
+                      preference.trim()
+                        ? 'Mong muốn của mình là ' + preference.trim().replace(/[.!?]+$/, '') + '.'
+                        : '',
+                      run.recipes.length === 1
+                        ? 'Hướng dẫn mình nấu món ' + run.recipes[0].title + ' nhé.'
+                        : run.recipes.length
+                          ? 'Giúp mình chọn giữa các món sau: ' +
+                            run.recipes.map((r) => r.title).join(', ')
+                          : 'Gợi ý món khác từ tủ lạnh giúp mình nhé.',
+                    ]
+                      .filter(Boolean)
+                      .join(' '),
                   })
                 }
               />
@@ -234,8 +306,9 @@ export default function FridgeSuggestionsScreen({ navigation, route }) {
               <RecipeCard
                 key={recipe.id}
                 recipe={recipe}
+                foods={available}
                 favorite={favorites.includes(recipe.id)}
-                working={working}
+                working={working || offline}
                 onOpen={() =>
                   navigation.navigate('RecipeDetail', { recipe, servings: run.servings })
                 }

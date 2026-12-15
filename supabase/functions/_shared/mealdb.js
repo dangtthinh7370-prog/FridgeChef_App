@@ -1,3 +1,5 @@
+import { localizedIngredient, isMeasureDescription } from './ingredients.js';
+
 export function parseMeasure(value) {
   const measure = String(value || '').trim();
   const normalized = measure
@@ -26,7 +28,7 @@ export function parseMeasure(value) {
   };
   const rawUnit = (match[5] || '').toLowerCase();
   // A number without a unit does not tell us grams, pieces or packet size.
-  if (!rawUnit) return { quantity: null, unit: '', measure };
+  if (!rawUnit || isMeasureDescription(rawUnit)) return { quantity: null, unit: '', measure };
   return { quantity, unit: units[rawUnit] || rawUnit, measure };
 }
 export function normalizeMeal(meal) {
@@ -53,6 +55,8 @@ export function normalizeMeal(meal) {
     .split(/\r?\n+/)
     .map((s) => s.trim())
     .filter(Boolean);
+  blocks = blocks.filter((line) => !/^(?:step|bước)\s+\d+\s*[.:)-]?$/iu.test(line));
+  if (!blocks.length) throw new Error('No cooking instructions');
   if (blocks.length > 20) blocks = [...blocks.slice(0, 19), blocks.slice(19).join('\n')];
   if (blocks.some((s) => s.length > 10000)) throw new Error('Source instructions too long');
   const id = String(meal.idMeal);
@@ -81,7 +85,21 @@ export function normalizeMeal(meal) {
     category: String(meal.strCategory || ''),
   };
 }
-export function localizeSelection(recipe, selection) {
+// Gemini may repeat a step heading. Ignore only that prefix when checking numeric details.
+const stepBody = (value) =>
+  value
+    .trim()
+    .replace(/^(?:step|bước)\s+\d+\s*[:.)-]\s*/iu, '')
+    .trim();
+const stepNumbers = (value) =>
+  (stepBody(value).match(/\d+(?:[.,]\d+)?/g) || []).map((n) => n.replace(',', '.')).join('|');
+export function checkedStep(source, translated) {
+  if (typeof translated !== 'string' || translated.length > 10000) return null;
+  const body = stepBody(translated);
+  return body && stepNumbers(source) === stepNumbers(body) ? body : null;
+}
+
+export function localizeSelection(recipe, selection, pending = null) {
   const text = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
   if (
     selection.id !== recipe.id ||
@@ -91,8 +109,7 @@ export function localizeSelection(recipe, selection) {
     selection.ingredientsVi.length !== recipe.ingredients.length ||
     selection.ingredientsVi.some((n) => !text(n, 100)) ||
     !Array.isArray(selection.stepsVi) ||
-    selection.stepsVi.length !== recipe.steps.length ||
-    selection.stepsVi.some((n) => !text(n, 10000))
+    selection.stepsVi.length !== recipe.steps.length
   )
     throw new Error('Invalid grounded selection');
   return {
@@ -101,8 +118,17 @@ export function localizeSelection(recipe, selection) {
     reason: selection.reason.trim(),
     ingredients: recipe.ingredients.map((i, n) => ({
       ...i,
-      name: selection.ingredientsVi[n].trim(),
+      name: localizedIngredient(i.name, selection.ingredientsVi[n]),
+      ...(isMeasureDescription(i.unit) ? { quantity: null, unit: '' } : {}),
     })),
-    steps: recipe.steps.map((s, n) => ({ ...s, desc: selection.stepsVi[n].trim() })),
+    steps: recipe.steps.map((s, n) => {
+      const desc = checkedStep(s.desc, selection.stepsVi[n]);
+      if (desc) return { ...s, desc };
+      if (!pending) throw new Error('Invalid translated step');
+      // Only queue a copy. Never change the catalog source or save incorrect numbers.
+      const original = { ...s };
+      pending.push(original);
+      return original;
+    }),
   };
 }

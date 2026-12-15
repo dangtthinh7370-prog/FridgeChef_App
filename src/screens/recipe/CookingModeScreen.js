@@ -5,8 +5,15 @@ import { useKeepAwake } from 'expo-keep-awake';
 import * as Crypto from 'expo-crypto';
 import { Button, PageHeader, ui } from '../../components/AppUI';
 import { useFridgeViewModel } from '../../viewmodels/FridgeProvider';
-import { planRecipe, validateRecipe, normalizeName } from '../../models/recipes';
+import { planRecipe, validateRecipe, ingredientKey } from '../../models/recipes';
+import { displayAmount } from '../../models/recipeDisplay';
+import { validateQuantity } from '../../models/food';
 import { scheduleTimer, cancelTimer } from '../../services/notifications';
+
+function timerSeconds(value) {
+  const minutes = /^\d+$/.test(value.trim()) ? Number(value) : 0;
+  return minutes >= 1 && minutes <= 1440 ? minutes * 60 : 0;
+}
 
 export default function CookingModeScreen({ navigation, route }) {
   useKeepAwake();
@@ -21,6 +28,7 @@ export default function CookingModeScreen({ navigation, route }) {
   const [index, setIndex] = useState(0);
   const [remaining, setRemaining] = useState(recipe?.steps[0]?.seconds || 0);
   const [running, setRunning] = useState(false);
+  const [quiet, setQuiet] = useState(false);
   const [manualMinutes, setManualMinutes] = useState('');
   const deadline = useRef(null);
   const notification = useRef(null);
@@ -104,9 +112,7 @@ export default function CookingModeScreen({ navigation, route }) {
       stopAlarm();
       return;
     }
-    const manual = Number(manualMinutes);
-    const seconds =
-      remaining || step.seconds || (Number.isInteger(manual) && manual >= 1 ? manual * 60 : 0);
+    const seconds = remaining || step.seconds || timerSeconds(manualMinutes);
     if (!Number.isFinite(seconds) || seconds < 1 || seconds > 86400) {
       setError('Nhập số phút hẹn giờ từ 1 đến 1440.');
       return;
@@ -114,14 +120,17 @@ export default function CookingModeScreen({ navigation, route }) {
     setError('');
     deadline.current = Date.now() + seconds * 1000;
     setRemaining(seconds);
+    setQuiet(false);
     setRunning(true);
     const generation = ++alarmGeneration.current;
     try {
       const id = await scheduleTimer(seconds, step.title, deadline.current);
-      if (generation === alarmGeneration.current) notification.current = id;
-      else if (id) cancelTimer(id);
+      if (generation === alarmGeneration.current) {
+        notification.current = id;
+        setQuiet(!id);
+      } else if (id) cancelTimer(id);
     } catch {
-      /* foreground timer remains available */
+      if (generation === alarmGeneration.current) setQuiet(true);
     }
   };
   const changeStep = (next) => {
@@ -129,6 +138,7 @@ export default function CookingModeScreen({ navigation, route }) {
       stopAlarm();
       setRunning(false);
       deadline.current = null;
+      setError('');
       setIndex(next);
       setRemaining(recipe.steps[next].seconds);
       setManualMinutes('');
@@ -143,6 +153,7 @@ export default function CookingModeScreen({ navigation, route }) {
   const openReview = () => {
     stopAlarm();
     setRunning(false);
+    deadline.current = null;
     const plan = planRecipe(recipe, foods, route.params?.servings || recipe.servings || 2);
     const entries = plan.entries.map((e) => ({
       ...e,
@@ -151,7 +162,7 @@ export default function CookingModeScreen({ navigation, route }) {
     }));
     for (const ingredient of plan.ingredients.filter((i) => i.quantity == null)) {
       for (const food of foods.filter(
-        (f) => f.status !== 'expired' && normalizeName(f.name) === normalizeName(ingredient.name),
+        (f) => f.status !== 'expired' && ingredientKey(f.name) === ingredientKey(ingredient.name),
       )) {
         if (!entries.some((e) => e.foodId === food.id))
           entries.push({
@@ -164,7 +175,12 @@ export default function CookingModeScreen({ navigation, route }) {
           });
       }
     }
-    setReview(entries);
+    setReview(
+      entries.map((entry) => ({
+        ...entry,
+        available: foods.find((food) => food.id === entry.foodId)?.quantity,
+      })),
+    );
     setError('');
   };
   const save = async () => {
@@ -173,7 +189,15 @@ export default function CookingModeScreen({ navigation, route }) {
     try {
       const entries = review
         .filter((e) => e.selected)
-        .map((e) => ({ ...e, quantity: Number(e.quantity.replace(',', '.')) }));
+        .map((e) => {
+          const food = foods.find((item) => item.id === e.foodId);
+          if (!food || food.updatedAt !== e.expectedUpdatedAt || food.status === 'expired')
+            throw new Error(e.name + ' đã thay đổi hoặc hết hạn. Quay lại và kiểm tra lượng dùng.');
+          const quantity = validateQuantity(e.quantity);
+          if (quantity > Number(food.quantity))
+            throw new Error(e.name + ' chỉ còn ' + food.quantity + ' ' + food.unit + ' trong tủ.');
+          return { foodId: e.foodId, expectedUpdatedAt: e.expectedUpdatedAt, quantity };
+        });
       if (!entries.length) {
         setSaved(true);
         return;
@@ -196,18 +220,33 @@ export default function CookingModeScreen({ navigation, route }) {
     return (
       <SafeAreaView style={ui.screen}>
         <PageHeader title="Hoàn thành món ăn" />
-        <View style={ui.content}>
-          <Text style={ui.heading}>{recipe.title}</Text>
+        <ScrollView contentContainerStyle={ui.content}>
+          <Text style={ui.title}>{recipe.title}</Text>
           <Text style={ui.body}>
             {review.some((entry) => entry.selected)
               ? 'Tồn kho đã được cập nhật theo lượng nguyên liệu bạn xác nhận.'
               : 'Bạn đã hoàn thành món ăn. Tủ lạnh giữ nguyên số lượng.'}
           </Text>
+          {review.some((e) => e.selected) && (
+            <View style={ui.card}>
+              <Text style={ui.heading}>Đã dùng từ tủ lạnh</Text>
+              {review
+                .filter((e) => e.selected)
+                .map((e) => (
+                  <View key={e.foodId} style={ui.row}>
+                    <Text style={[ui.body, { flex: 1 }]}>{e.name}</Text>
+                    <Text style={ui.heading}>
+                      {displayAmount(validateQuantity(e.quantity), e.unit)}
+                    </Text>
+                  </View>
+                ))}
+            </View>
+          )}
           <Button
             title="Về tủ lạnh"
             onPress={() => navigation.navigate('MainTabs', { screen: 'Tủ lạnh' })}
           />
-        </View>
+        </ScrollView>
       </SafeAreaView>
     );
   return (
@@ -234,6 +273,7 @@ export default function CookingModeScreen({ navigation, route }) {
             {review.map((e, n) => (
               <View key={e.foodId} style={ui.card}>
                 <Pressable
+                  disabled={busy}
                   accessibilityRole="checkbox"
                   accessibilityState={{ checked: e.selected }}
                   onPress={() =>
@@ -246,10 +286,14 @@ export default function CookingModeScreen({ navigation, route }) {
                     {e.selected ? '☑' : '☐'} {e.name}
                   </Text>
                 </Pressable>
-                <Text style={ui.muted}>Đơn vị: {e.unit}</Text>
+                <Text style={ui.muted}>
+                  Trong tủ còn {e.available} {e.unit}
+                </Text>
                 <TextInput
                   accessibilityLabel={`Lượng ${e.name} đã dùng`}
                   style={ui.input}
+                  editable={e.selected && !busy}
+                  placeholder={e.selected ? 'Nhập lượng đã dùng' : 'Chọn để nhập lượng'}
                   keyboardType="decimal-pad"
                   value={e.quantity}
                   onChangeText={(quantity) =>
@@ -292,7 +336,7 @@ export default function CookingModeScreen({ navigation, route }) {
                     value={manualMinutes}
                     onChangeText={(value) => {
                       setManualMinutes(value);
-                      setRemaining(0);
+                      setRemaining(timerSeconds(value));
                       setError('');
                     }}
                     placeholder="Số phút"
@@ -307,6 +351,11 @@ export default function CookingModeScreen({ navigation, route }) {
                     {String(Math.floor(remaining / 60)).padStart(2, '0')}:
                     {String(remaining % 60).padStart(2, '0')}
                   </Text>
+                  {running && quiet && (
+                    <Text style={ui.muted}>
+                      Thông báo chưa bật. Hãy giữ màn hình nấu mở để nhận báo hết giờ.
+                    </Text>
+                  )}
                   <Button
                     secondary
                     title={running ? 'Tạm dừng' : 'Bắt đầu hẹn giờ'}

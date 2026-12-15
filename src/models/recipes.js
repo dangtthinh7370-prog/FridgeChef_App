@@ -1,48 +1,17 @@
 import { todayISO } from './food.js';
 
-export const normalizeName = (value) =>
-  String(value || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .trim()
-    .replace(/\s+/g, ' ');
-// Only map names with the same meaning. Preparation, cuts and package sizes stay explicit.
-const ingredientAliases = new Map(
-  [
-    ['tỏi', 'garlic'],
-    ['hành tây', 'onion', 'onions'],
-    ['cà chua', 'tomato', 'tomatoes'],
-    ['khoai tây', 'potato', 'potatoes'],
-    ['cà rốt', 'carrot', 'carrots'],
-    ['dưa leo', 'dưa chuột', 'cucumber'],
-    ['bông cải xanh', 'súp lơ xanh', 'broccoli'],
-    ['bắp cải', 'cabbage'],
-    ['rau bina', 'rau chân vịt', 'spinach'],
-    ['nấm nút', 'nấm mỡ', 'button mushrooms'],
-    ['ức gà', 'chicken breast', 'chicken breasts'],
-    ['đùi gà', 'chicken thigh', 'chicken thighs'],
-    ['thịt bò xay', 'ground beef', 'minced beef'],
-    ['trứng gà', 'egg', 'eggs'],
-    ['bơ lạt', 'bơ nhạt', 'unsalted butter'],
-    ['dầu ô liu', 'olive oil'],
-    ['muối', 'salt'],
-    ['tiêu đen', 'black pepper'],
-    ['nước mắm', 'fish sauce'],
-  ].flatMap(([name, ...aliases]) =>
-    [name, ...aliases].map((alias) => [normalizeName(alias), normalizeName(name)]),
-  ),
-);
-
-const ingredientKey = (name) => {
-  const key = normalizeName(name);
-  return ingredientAliases.get(key) || key;
-};
+import {
+  ingredientKey,
+  normalizeName,
+  isMeasureDescription,
+} from '../../supabase/functions/_shared/ingredients.js';
+export { ingredientKey, normalizeName };
 
 const units = {
   g: ['mass', 1],
   kg: ['mass', 1000],
+  lb: ['mass', 453.59237],
+  lbs: ['mass', 453.59237],
   ml: ['volume', 1],
   l: ['volume', 1000],
   lit: ['volume', 1000],
@@ -82,10 +51,11 @@ export function validateRecipe(raw) {
       )
     )
       throw new Error('Nguyên liệu không hợp lệ.');
+    const manual = sourced && typeof i.measure === 'string' && isMeasureDescription(i.unit);
     return {
       name: i.name.trim(),
-      quantity: i.quantity ?? null,
-      unit: String(i.unit || '').trim(),
+      quantity: manual ? null : (i.quantity ?? null),
+      unit: manual ? '' : String(i.unit || '').trim(),
       ...(typeof i.measure === 'string' ? { measure: i.measure.slice(0, 200) } : {}),
     };
   });

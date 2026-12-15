@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../constants/theme';
+import { matchingIngredients } from '../models/recipeDisplay';
 import { ui } from './AppUI';
 
-export default function RecipeCard({ recipe, onOpen, favorite, onFavorite, working }) {
+export default function RecipeCard({ recipe, foods, onOpen, favorite, onFavorite, working }) {
   const [failedImage, setFailedImage] = useState(null);
   const { title, area, reason, image, source, ingredients } = recipe;
+  const matches = reason && foods ? matchingIngredients(recipe, foods) : [];
 
   return (
     <View style={s.card}>
@@ -29,9 +31,9 @@ export default function RecipeCard({ recipe, onOpen, favorite, onFavorite, worki
               .filter(Boolean)
               .join(' · ')}
           </Text>
-          {!!reason && (
+          {!!matches.length && (
             <Text numberOfLines={3} style={ui.body}>
-              {reason}
+              Trùng với tủ lạnh · {matches.join(', ')}
             </Text>
           )}
         </View>

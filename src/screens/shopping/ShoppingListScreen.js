@@ -15,6 +15,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SIZES } from '../../constants/theme';
+import { displayAmount } from '../../models/recipeDisplay';
 import useShoppingViewModel from '../../viewmodels/useShoppingViewModel';
 import { DataState } from '../../components/AppUI';
 import { Header, Action, ui } from '../../components/Week3UI';
@@ -209,7 +210,7 @@ export default function ShoppingListScreen({ navigation, route }) {
                 {item.name}
               </Text>
               <Text style={styles.itemQty}>
-                {item.quantity} {item.unit}
+                {displayAmount(item.quantity, item.unit)}
                 {item.bought ? ' · Đã mua' : ''}
               </Text>
             </Pressable>

@@ -160,12 +160,7 @@ export default function HomeScreen({ navigation }) {
                   title="Gợi ý từ tủ lạnh"
                   detail="Chọn món theo nguyên liệu còn hạn"
                   primary
-                  onPress={() =>
-                    navigation.navigate('AIChat', {
-                      initialDraft: 'Gợi ý một món từ tủ lạnh và hướng dẫn mình nấu từng bước.',
-                      initialUseInventory: true,
-                    })
-                  }
+                  onPress={() => navigation.navigate('FridgeSuggestions')}
                 />
                 <View style={s.shortcuts}>
                   <KitchenLink

@@ -57,6 +57,13 @@ export async function generateRecipes({
       throw new Error('Máy chủ AI trả về phản hồi không hợp lệ.');
     }
     if (!response.ok) {
+      if (response.status === 401) {
+        // Only Auth can confirm a revoked session. A gateway error alone must not log users out.
+        const verified = await supabase.auth.getUser();
+        if (verified.data?.user)
+          throw new Error('Bếp AI chưa xác thực được yêu cầu. Vui lòng thử lại.');
+        throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+      }
       const failure = new Error(
         response.status === 404 && data?.code === 'NOT_FOUND'
           ? 'Dịch vụ Gemini và danh mục món ăn chưa được triển khai trên máy chủ.'
@@ -64,17 +71,31 @@ export async function generateRecipes({
       );
       throw failure;
     }
-    if (action === 'catalog') return data;
+    if (action === 'catalog') {
+      if (!Array.isArray(data?.recipes))
+        throw new Error('Chưa tải được danh mục. Hãy thử tìm lại.');
+      return data;
+    }
     if (action === 'cook-guide') {
       const guide = data?.guide;
       if (
-        !guide?.title ||
+        typeof guide?.title !== 'string' ||
+        !guide.title.trim() ||
         !Array.isArray(guide.ingredients) ||
         !guide.ingredients.length ||
         !Array.isArray(guide.steps) ||
         !guide.steps.length ||
         !Array.isArray(guide.sources) ||
-        !guide.sources.length
+        !guide.sources.length ||
+        [...guide.ingredients, ...guide.steps].some(
+          (item) => typeof item !== 'string' || !item.trim(),
+        ) ||
+        guide.sources.some(
+          (source) =>
+            typeof source?.title !== 'string' ||
+            typeof source?.url !== 'string' ||
+            !source.url.startsWith('https://'),
+        )
       )
         throw new Error('Chưa có hướng dẫn đầy đủ. Vui lòng thử lại.');
       return guide;
@@ -88,10 +109,12 @@ export async function generateRecipes({
       throw new Error('AI chưa trả về công thức hợp lệ. Thử lại hoặc dùng công thức có sẵn.');
     const recipes = data.recipes.map(validateRecipe);
     return includeMessage
-      ? { recipes, message: typeof data.message === 'string' ? data.message : '' }
+      ? { recipes, mode: data.mode, message: typeof data.message === 'string' ? data.message : '' }
       : recipes;
   } catch (error) {
     if (controller.signal.aborted) throw new Error('AI phản hồi quá lâu. Vui lòng thử lại.');
+    if (/network request failed|failed to fetch/i.test(error?.message))
+      throw new Error('Chưa kết nối được Bếp AI. Kiểm tra mạng rồi thử lại.');
     throw error;
   } finally {
     clearTimeout(timer);

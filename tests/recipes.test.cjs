@@ -34,6 +34,20 @@ test('normalizes Vietnamese names and only converts compatible units', () => {
   assert.equal(convertQuantity(1, 'quả', 'g'), null);
   assert.equal(convertQuantity(1, 'g', 'ml'), null);
 });
+test('one pound of chicken thighs uses grams from the matching lot without a shopping duplicate', () => {
+  const plan = planRecipe(
+    { ingredients: [{ name: 'Chicken Thighs', quantity: 1, unit: 'lb' }] },
+    [food('breast', 'Ức gà', 500, 'g'), food('thigh', 'Đùi gà', 700, 'g')],
+    3,
+    now,
+  );
+  assert.equal(plan.presentCount, 1);
+  assert.equal(plan.entries[0].foodId, 'thigh');
+  assert.equal(plan.entries[0].quantity, 453.59237);
+  assert.deepEqual(planShopping(plan.ingredients, []), []);
+  assert.equal(convertQuantity(1, 'lb', 'ml'), null);
+});
+
 test('recipe allocation uses earliest expiry, never expired lots and never duplicates stock', () => {
   const recipe = validateRecipe({
     ...LOCAL_RECIPES[0],
@@ -132,4 +146,46 @@ test('catalog recipe headings do not turn into empty cooking steps', () => {
       ['Bước 2', 'Serve warm.'],
     ],
   );
+});
+
+test('catalog and Vietnamese stock use common names without confusing different cuts', () => {
+  const plan = planRecipe(
+    {
+      ...LOCAL_RECIPES[0],
+      ingredients: [
+        { name: 'Chicken', quantity: 200, unit: 'g' },
+        { name: 'Milk', quantity: 100, unit: 'ml' },
+        { name: 'Rice', quantity: 60, unit: 'g' },
+      ],
+    },
+    [food('p', 'Thịt gà', 250, 'g'), food('s', 'Sữa tươi', 0.5, 'lít'), food('r', 'Gạo', 1, 'kg')],
+    2,
+    now,
+  );
+  assert.equal(plan.readyCount, 3);
+});
+
+test('Android suggestions use current matches and reuse the selected translation', () => {
+  const { matchingIngredients, displayAmount, selectedGuide } = load('src/models/recipeDisplay.js');
+  const recipe = {
+    id: 'themealdb-1',
+    title: 'Cơm chiên gà',
+    ingredients: [
+      { name: 'Đùi gà', measure: '1 lb' },
+      { name: 'Trứng gà', measure: '3 Large' },
+    ],
+    steps: [{ desc: 'Đảo đều.' }],
+    source: { provider: 'TheMealDB', url: 'https://www.themealdb.com/meal/1' },
+  };
+  assert.deepEqual(
+    matchingIngredients(recipe, [
+      { name: 'Ức gà' },
+      { name: 'Eggs' },
+      { name: 'Đùi gà', status: 'expired' },
+    ]),
+    ['Trứng gà'],
+  );
+  assert.equal(displayAmount(0.666667, 'cup'), '2/3 cốc');
+  assert.deepEqual(selectedGuide(recipe).steps, ['Đảo đều.']);
+  assert.equal(selectedGuide(recipe).ingredients[1], 'Trứng gà · 3 quả lớn');
 });

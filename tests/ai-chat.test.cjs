@@ -27,6 +27,11 @@ function fixture(options = {}) {
         eq() {
           return q;
         },
+        gte(column, date) {
+          options.since = date;
+          assert.equal(column, 'expiresAt');
+          return q;
+        },
         order() {
           return q;
         },
@@ -49,10 +54,14 @@ function fixture(options = {}) {
         limit: async () => ({
           data:
             table === 'ai_conversations'
-              ? [{ message: 'Previous question', reply: 'Previous answer' }]
+              ? options.history || [{ message: 'Previous question', reply: 'Previous answer' }]
               : table === 'recipe_catalog'
                 ? options.catalog || []
-                : [{ name: 'Rice', quantity: 1, unit: 'kg' }],
+                : (
+                    options.inventory || [
+                      { name: 'Rice', quantity: 1, unit: 'kg', expiresAt: '2099-01-01' },
+                    ]
+                  ).filter((item) => !options.since || item.expiresAt >= options.since),
           error: null,
         }),
       };
@@ -72,24 +81,29 @@ function fixture(options = {}) {
     }),
   };
   const exports = {};
-  new Function('exports', 'fetch', code)(exports, async (_url, request) => {
-    calls++;
-    lastUrl = _url;
-    body = JSON.parse(request.body);
-    if (body.tools && options.webResponse) return Response.json(options.webResponse);
-    if (body.tools && options.webUnavailable) return Response.json({}, { status: 429 });
-    return new Response(
-      JSON.stringify({
-        candidates: [
-          {
-            finishReason: options.truncated ? 'MAX_TOKENS' : 'STOP',
-            content: { parts: [{ text: options.answer || 'Hướng dẫn nấu ăn.' }] },
-          },
-        ],
-      }),
-      { status: 200 },
-    );
-  });
+  new Function('exports', 'require', 'fetch', code)(
+    exports,
+    (name) => require('./load-source.cjs')('supabase/functions/_shared/' + name),
+    async (_url, request) => {
+      calls++;
+      lastUrl = _url;
+      body = JSON.parse(request.body);
+      if (options.firstBusy && calls === 1) return Response.json({}, { status: 503 });
+      if (body.tools && options.webResponse) return Response.json(options.webResponse);
+      if (body.tools && options.webUnavailable) return Response.json({}, { status: 429 });
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: options.truncated ? 'MAX_TOKENS' : 'STOP',
+              content: { parts: [{ text: options.answer || 'Hướng dẫn nấu ăn.' }] },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  );
   const invoke = (extra = {}) =>
     exports.chat({
       client,
@@ -108,6 +122,7 @@ function fixture(options = {}) {
   const cook = (input) =>
     exports.cookGuide({
       client,
+      alternateModel: 'backup-model',
       input,
       geminiKey: 'server-only',
       model: 'gemini-3.1-flash-lite',
@@ -128,7 +143,8 @@ test('chat omits inventory by default, sends display name and preserves conversa
   const context = JSON.parse(content[2].parts[0].text);
   assert.equal(context.displayName, 'Thái');
   assert.deepEqual(context.foodPreferences, { likes: 'Nấm', limits: 'Giảm ngọt', dislikes: 'Cá' });
-  assert.deepEqual(context.inventory, []);
+  assert.equal(context.inventory, undefined);
+  assert.equal(context.inventoryShared, false);
   assert.equal(context.email, undefined);
   assert.equal(context.user_id, undefined);
   assert.equal(f.writes[0].user_id, 'owner-a');
@@ -303,4 +319,99 @@ test('Google Search plain text headings form a usable recipe guide when cited', 
   assert.equal(result.status, 200);
   assert.deepEqual(result.data.guide.ingredients, ['Bột gạo 200 g']);
   assert.deepEqual(result.data.guide.steps, ['Trộn bột.', 'Đổ vào khuôn.']);
+});
+
+test('chat removes expired lots before limiting stock and ranks Vietnamese ingredients first', async () => {
+  const catalog = Array.from({ length: 18 }, (_, i) => ({
+    recipe: {
+      source: { provider: 'TheMealDB' },
+      id: String(i),
+      title: 'Dish ' + i,
+      ingredients: [{ name: i === 17 ? 'Chicken' : 'Pork' }],
+    },
+  }));
+  const f = fixture({
+    inventory: [
+      { name: 'Thịt gà', expiresAt: '2099-01-01' },
+      { name: 'Pork', expiresAt: '2000-01-01' },
+    ],
+    catalog,
+  });
+  await f.invoke({ useInventory: true });
+  const context = JSON.parse(f.stats().body.contents.at(-1).parts[0].text);
+  assert.deepEqual(
+    context.inventory.map((x) => x.name),
+    ['Thịt gà'],
+  );
+  assert.equal(context.catalog[0].id, '17');
+});
+
+test('guide retains late steps and full instructions from the source', async () => {
+  const steps = Array.from({ length: 12 }, (_, i) => ({ desc: 'Nấu bước ' + (i + 1) }));
+  steps[0].desc = 'Đảo đều. '.repeat(85).trim();
+  const recipe = {
+    source: { provider: 'TheMealDB', id: '123', url: 'https://www.themealdb.com/meal/123' },
+    id: 'themealdb-123',
+    title: 'Soup',
+    ingredients: [{ name: 'Rice' }],
+    steps,
+  };
+  const { data } = await fixture({ catalog: [{ recipe }] }).cook({ recipeId: recipe.id });
+  assert.equal(data.guide.steps.length, 12);
+  assert.equal(data.guide.steps[0], steps[0].desc);
+});
+
+test('a disabled fridge is not reported as empty or inferred from chat history', async () => {
+  const f = fixture();
+  const question = await f.invoke({ message: 'Hiện giờ trong tủ lạnh của mình đang có gì?' });
+  assert.match(question.data.message, /bật/);
+  assert.equal(f.stats().calls, 0);
+  assert.equal(f.writes.length, 1);
+  assert.ok(!f.reads.includes('food_items'));
+  const history = fixture({ answer: 'Bạn có 3 quả cà chua.' });
+  await history.invoke({ message: 'Trong tủ còn gì?', useInventory: true });
+  const next = fixture({ history: history.writes });
+  await next.invoke({ message: 'Cách làm pasta?' });
+  assert.doesNotMatch(JSON.stringify(next.stats().body.contents), /cà chua|Trong tủ còn gì/);
+  assert.equal(next.stats().body.contents.length, 1);
+});
+test('English instructions with accented words still request translation and use localized names', async () => {
+  const recipe = {
+    source: { provider: 'TheMealDB', id: '321', url: 'https://www.themealdb.com/meal/321' },
+    id: 'themealdb-321',
+    title: 'Chicken',
+    ingredients: [{ name: 'Chicken Thighs', measure: '1 lb' }],
+    steps: [{ desc: 'Sauté the chicken for 5 minutes.' }],
+  };
+  const f = fixture({
+    catalog: [{ recipe }],
+    firstBusy: true,
+    answer: JSON.stringify({ steps: ['Xào gà trong 5 phút.'] }),
+  });
+  const { data } = await f.cook({ recipeId: recipe.id });
+  assert.equal(f.stats().calls, 2);
+  assert.match(f.stats().lastUrl, /backup-model/);
+  assert.deepEqual(data.guide.steps, ['Xào gà trong 5 phút.']);
+  assert.deepEqual(data.guide.ingredients, ['Đùi gà · 1 lb']);
+  await f.invoke({ recipeId: recipe.id });
+  const prompt = JSON.parse(f.stats().body.contents.at(-1).parts[0].text);
+  assert.equal(prompt.recipe.ingredients[0].name, 'Đùi gà');
+  assert.equal(recipe.ingredients[0].name, 'Chicken Thighs');
+});
+
+test('one changed number cannot discard the other translated guide steps', async () => {
+  const recipe = {
+    id: 'themealdb-52772',
+    title: 'Chicken',
+    source: { provider: 'TheMealDB', id: '52772', url: 'https://www.themealdb.com/meal/52772' },
+    ingredients: [{ name: 'Chicken' }],
+    steps: [{ desc: 'Cook for 12 minutes.' }, { desc: 'Serve hot.' }],
+  };
+  const f = fixture({
+    catalog: [{ recipe }],
+    answer: JSON.stringify({ steps: ['Nấu 2 phút.', 'Ăn nóng.'] }),
+  });
+  const { data } = await f.cook({ recipeId: recipe.id });
+  assert.deepEqual(data.guide.steps, ['Cook for 12 minutes.', 'Ăn nóng.']);
+  assert.deepEqual(JSON.parse(f.stats().body.contents[0].parts[0].text), ['Cook for 12 minutes.']);
 });
